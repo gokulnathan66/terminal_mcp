@@ -1,0 +1,22 @@
+{
+  "name": "mcp-shared-terminal",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "MCP server for shared terminal execution with tmux",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "verify": "node verify-setup.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^0.5.0"
+  },
+  "keywords": [
+    "mcp",
+    "terminal",
+    "tmux",
+    "cursor"
+  ],
+  "author": "",
+  "license": "MIT"
+}
