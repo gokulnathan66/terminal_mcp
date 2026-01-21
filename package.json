@@ -1,8 +1,8 @@
 {
   "name": "mcp-shared-terminal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "MCP server for shared terminal execution with tmux",
+  "description": "MCP server for shared terminal execution with tmux and output capture",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

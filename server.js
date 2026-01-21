@@ -3,7 +3,7 @@ import cors from "cors";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { execSync } from "child_process";
+import { execSync, spawn } from "child_process";
 
 /**
  * CONFIG
@@ -27,11 +27,65 @@ function ensureTmux() {
   }
 }
 
-function sendToTerminal(command) {
-  const safe = command.replace(/"/g, '\\"');
-  execSync(
-    `tmux send-keys -t ${TMUX_SESSION} "cd ${PROJECT_ROOT} && ${safe}" Enter`
-  );
+/**
+ * Run command and capture output (v0.2 - Core execution)
+ */
+function runCommand(command) {
+  return new Promise((resolve) => {
+    const child = spawn(command, {
+      cwd: PROJECT_ROOT,
+      shell: true,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    let stdout = "";
+    let stderr = "";
+
+    // Set encoding to get strings instead of buffers
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+
+    child.stdout.on("data", (data) => {
+      stdout += data;
+    });
+
+    child.stderr.on("data", (data) => {
+      stderr += data;
+    });
+
+    child.on("close", (code) => {
+      resolve({
+        stdout,
+        stderr,
+        exitCode: code
+      });
+    });
+
+    child.on("error", (err) => {
+      resolve({
+        stdout,
+        stderr: stderr + `\nError spawning process: ${err.message}`,
+        exitCode: 1
+      });
+    });
+  });
+}
+
+/**
+ * Mirror command to tmux for human visibility (v0.2 - Secondary)
+ */
+function mirrorToTmux(command) {
+  try {
+    const safe = command.replace(/"/g, '\\"');
+    execSync(
+      `tmux send-keys -t ${TMUX_SESSION} "cd ${PROJECT_ROOT} && ${safe}" Enter`,
+      { stdio: 'ignore' }
+    );
+  } catch (err) {
+    // Silently fail if tmux is not available - captured execution is primary
+    console.warn(`Warning: Could not mirror to tmux: ${err.message}`);
+  }
 }
 
 ensureTmux();
@@ -48,7 +102,7 @@ app.get("/health", (req, res) => {
   res.json({ 
     status: "ok", 
     service: "mcp-shared-terminal",
-    version: "0.1.0",
+    version: "0.2.0",
     tmuxSession: TMUX_SESSION,
     projectRoot: PROJECT_ROOT
   });
@@ -60,7 +114,7 @@ app.get("/health", (req, res) => {
 const mcpServer = new Server(
   {
     name: "shared-terminal",
-    version: "0.1.0",
+    version: "0.2.0",
   },
   {
     capabilities: {
@@ -98,12 +152,31 @@ Do NOT assume any other shell exists.
 mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (request.params.name === "execute") {
     const command = request.params.arguments.command;
-    sendToTerminal(command);
+    
+    // 1️⃣ Run & capture output (primary)
+    const result = await runCommand(command);
+
+    // 2️⃣ Mirror to tmux for human visibility (secondary)
+    mirrorToTmux(command);
+
+    // 3️⃣ Return output to Cursor
+    let outputText = `$ ${command}\n\n`;
+    
+    if (result.stdout) {
+      outputText += result.stdout;
+    }
+    
+    if (result.stderr) {
+      outputText += `\n[stderr]\n${result.stderr}`;
+    }
+    
+    outputText += `\n\n(exit code: ${result.exitCode})`;
+
     return {
       content: [
         {
           type: "text",
-          text: `Executed in shared terminal: ${command}`
+          text: outputText.trim()
         }
       ]
     };
@@ -120,6 +193,7 @@ const transport = new StreamableHTTPServerTransport({
 });
 
 // Initialize transport and start server
+let server;
 (async () => {
   // Connect the server to the transport
   await mcpServer.connect(transport);
@@ -136,7 +210,7 @@ const transport = new StreamableHTTPServerTransport({
     }
   });
 
-  const server = app.listen(PORT, () => {
+  server = app.listen(PORT, () => {
     console.log(`✅ MCP HTTP server running on port ${PORT}`);
     console.log(`📍 MCP endpoint: http://localhost:${PORT}/mcp`);
     console.log(`📍 Health check: http://localhost:${PORT}/health`);
@@ -144,12 +218,51 @@ const transport = new StreamableHTTPServerTransport({
     console.log(`🖥️  tmux session: ${TMUX_SESSION}`);
     console.log(`\nAttach to terminal: tmux attach -t ${TMUX_SESSION}`);
   });
-
-  process.on("SIGINT", () => {
-    console.log("\nShutting down gracefully...");
-    server.close(() => {
-      process.exit(0);
-    });
-  });
 })();
+
+// Graceful shutdown handler
+async function shutdown(signal) {
+  console.log(`\nReceived ${signal}, shutting down gracefully...`);
+  
+  // Set a timeout to force exit if shutdown takes too long
+  const forceExitTimer = setTimeout(() => {
+    console.error("Forced shutdown after timeout");
+    process.exit(1);
+  }, 10000); // 10 second timeout
+
+  try {
+    // Close HTTP server (stops accepting new connections)
+    if (server) {
+      await new Promise((resolve) => {
+        server.close(() => {
+          console.log("HTTP server closed");
+          resolve();
+        });
+      });
+    }
+
+    // Close MCP server and transport
+    if (mcpServer) {
+      await mcpServer.close();
+      console.log("MCP server closed");
+    }
+
+    if (transport) {
+      await transport.close();
+      console.log("Transport closed");
+    }
+
+    clearTimeout(forceExitTimer);
+    console.log("Shutdown complete");
+    process.exit(0);
+  } catch (error) {
+    console.error("Error during shutdown:", error);
+    clearTimeout(forceExitTimer);
+    process.exit(1);
+  }
+}
+
+// Handle shutdown signals
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
 

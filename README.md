@@ -1,6 +1,6 @@
-# 🧩 MCP Shared Terminal (v0.1)
+# 🧩 MCP Shared Terminal (v0.2)
 
-A Model Context Protocol (MCP) server that provides Cursor with access to a shared tmux terminal session.
+A Model Context Protocol (MCP) server that provides Cursor with access to a shared tmux terminal session with **captured output**.
 
 **Available in two modes:**
 - **stdio mode** - Local-only, process-based (simple setup)
@@ -13,6 +13,7 @@ A Model Context Protocol (MCP) server that provides Cursor with access to a shar
 - **Shared visibility** - you and Cursor see the same terminal
 - **Default execution** - Cursor uses this by default for all commands
 - **HTTP mode** - Deploy anywhere, access from any machine
+- **✨ NEW in v0.2:** Output captured back to Cursor (stdout, stderr, exit codes)
 
 ## 📋 Prerequisites
 
@@ -101,6 +102,27 @@ You'll see the commands execute in your tmux session in real-time.
 
 ## 🏗️ Architecture
 
+### v0.2 Dual-Execution Model
+
+```
+Cursor
+  │
+  ▼
+MCP HTTP Server
+  │
+  ├─ spawn() → capture stdout/stderr → return to Cursor ✅
+  └─ tmux    → mirror command for human visibility
+```
+
+**One command → two paths:**
+1. **Captured execution** → Cursor receives stdout, stderr, exit codes
+2. **tmux mirror** → You see the same command in your terminal
+
+This keeps:
+- Cursor smart (can read output, parse errors, react to failures)
+- You in control (watch commands in real-time)
+- Output visible on both sides
+
 ### stdio Mode (Local)
 ```
 Cursor
@@ -108,8 +130,8 @@ Cursor
   ▼
 MCP Server (Node.js process)
   │
-  ▼
-tmux (shared session)
+  ├─ spawn() → capture & return
+  └─ tmux    → mirror
   │
   ▼
 Project directory (PWD)
@@ -122,8 +144,8 @@ Cursor (anywhere)
   ▼ HTTP/SSE
 MCP Server (HTTP service)
   │
-  ▼
-tmux (shared session)
+  ├─ spawn() → capture & return
+  └─ tmux    → mirror
   │
   ▼
 Project directory (PWD)
@@ -133,17 +155,37 @@ Project directory (PWD)
 
 1. The MCP server creates a tmux session named `cursor-shared`
 2. Cursor sends commands via the MCP `execute` tool
-3. Commands are executed in the tmux session with PWD set to project root
-4. You can attach to the same tmux session to watch or interact manually
+3. **v0.2:** Commands are executed using `spawn()` to capture output
+4. Output (stdout, stderr, exit code) is returned to Cursor
+5. The same command is mirrored to tmux for human visibility
+6. You can attach to the same tmux session to watch or interact manually
 
-## ⚠️ Known Limitations (v0.1)
+## ⚠️ Known Limitations (v0.2)
 
-- No output captured back into Cursor's context
 - No directory switching (always uses PROJECT_ROOT)
 - No safety filters or approval UI
-- Assumes tmux is installed and available
+- Long-running commands buffer output (not streamed live)
+- Command runs twice (once for capture, once mirrored to tmux)
 
-These are acceptable for v0.1 and will be addressed in future versions.
+These are acceptable for v0.2 and will be addressed in future versions.
+
+## 🎉 What's New in v0.2
+
+### ✅ Cursor Now Receives Output
+
+Before (v0.1):
+- Cursor blindly executed commands
+- Could not read logs or test results
+- Could not react to failures
+
+Now (v0.2):
+- ✅ Cursor sees test failures
+- ✅ Cursor can parse stack traces
+- ✅ Cursor can retry intelligently
+- ✅ Cursor can explain errors correctly
+- ✅ Exit codes available for reasoning
+
+This is the **real MCP power unlock**.
 
 ## 🚀 Deployment (HTTP Mode)
 
@@ -179,12 +221,12 @@ All support HTTP + SSE transport.
 
 ## 🔒 Security Notes (Important)
 
-**Current v0.1 has NO security:**
+**Current v0.2 has NO security:**
 - ❌ No authentication
 - ❌ No rate limiting
 - ❌ Full command execution access
 
-**For production (v0.2), add:**
+**For production, add:**
 - API key authentication
 - IP allowlist
 - Command filtering/validation
@@ -192,8 +234,9 @@ All support HTTP + SSE transport.
 
 ## 🔜 Future Versions
 
-- v0.2: Authentication, PWD sync, output streaming, command approval
-- v0.3: Multi-repo support, Docker sandbox, permission system
+- v0.3: Live streaming output via SSE (progressive rendering)
+- v0.4: Authentication, PWD sync, command approval
+- v0.5: Multi-repo support, Docker sandbox, permission system
 
 ## 🛠️ Troubleshooting
 
