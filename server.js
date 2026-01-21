@@ -1,8 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { execSync } from "child_process";
-import path from "path";
-import fs from "fs";
 
 /**
  * CONFIG — CHANGE THIS
@@ -45,7 +44,7 @@ const server = new Server(
   }
 );
 
-server.setRequestHandler("tools/list", async () => {
+server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [
       {
@@ -71,7 +70,7 @@ Do NOT assume any other shell exists.
   };
 });
 
-server.setRequestHandler("tools/call", async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (request.params.name === "execute") {
     const command = request.params.arguments.command;
     sendToTerminal(command);

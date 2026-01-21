@@ -6,10 +6,14 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "verify": "node verify-setup.js"
+    "start:http": "node server-http.js",
+    "verify": "node verify-setup.js",
+    "test:http": "node test-http.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^0.5.0"
+    "@modelcontextprotocol/sdk": "^0.5.0",
+    "express": "^4.18.2",
+    "cors": "^2.8.5"
   },
   "keywords": [
     "mcp",

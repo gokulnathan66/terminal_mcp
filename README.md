@@ -2,12 +2,17 @@
 
 A Model Context Protocol (MCP) server that provides Cursor with access to a shared tmux terminal session.
 
+**Available in two modes:**
+- **stdio mode** - Local-only, process-based (simple setup)
+- **HTTP mode** - Network-based, deployable, universal access
+
 ## ✨ Features
 
 - **Single shared terminal** using tmux
 - **Consistent PWD** - all commands run in the project root
 - **Shared visibility** - you and Cursor see the same terminal
 - **Default execution** - Cursor uses this by default for all commands
+- **HTTP mode** - Deploy anywhere, access from any machine
 
 ## 📋 Prerequisites
 
@@ -24,9 +29,11 @@ A Model Context Protocol (MCP) server that provides Cursor with access to a shar
 npm install
 ```
 
-2. Configure Cursor MCP settings:
+2. Choose your mode and configure Cursor:
 
-Open **Cursor → Settings → Features → Model Context Protocol** and add this configuration:
+### Option A: stdio Mode (Local Only)
+
+Open **Cursor → Settings → Features → Model Context Protocol** and add:
 
 ```json
 {
@@ -43,6 +50,29 @@ Open **Cursor → Settings → Features → Model Context Protocol** and add thi
 ```
 
 **Important:** Replace the paths above with your actual project path.
+
+### Option B: HTTP Mode (Universal Access)
+
+1. Start the HTTP server:
+
+```bash
+export PROJECT_ROOT=/Users/gokulnathanb/Projects/mine/terminal_mcp
+npm run start:http
+```
+
+2. Configure Cursor MCP settings:
+
+```json
+{
+  "mcpServers": {
+    "shared-terminal": {
+      "url": "http://localhost:3333/sse"
+    }
+  }
+}
+```
+
+**For deployment:** Replace `localhost:3333` with your server's URL.
 
 3. Restart Cursor
 
@@ -71,11 +101,26 @@ You'll see the commands execute in your tmux session in real-time.
 
 ## 🏗️ Architecture
 
+### stdio Mode (Local)
 ```
 Cursor
   │
   ▼
-MCP Server (Node.js)
+MCP Server (Node.js process)
+  │
+  ▼
+tmux (shared session)
+  │
+  ▼
+Project directory (PWD)
+```
+
+### HTTP Mode (Universal)
+```
+Cursor (anywhere)
+  │
+  ▼ HTTP/SSE
+MCP Server (HTTP service)
   │
   ▼
 tmux (shared session)
@@ -100,9 +145,54 @@ Project directory (PWD)
 
 These are acceptable for v0.1 and will be addressed in future versions.
 
+## 🚀 Deployment (HTTP Mode)
+
+The HTTP mode can be deployed to any platform:
+
+### Docker
+
+```dockerfile
+FROM node:20
+WORKDIR /app
+COPY package*.json ./
+RUN npm install
+COPY . .
+ENV PROJECT_ROOT=/app
+ENV PORT=3333
+CMD ["node", "server-http.js"]
+```
+
+Build and run:
+```bash
+docker build -t mcp-terminal .
+docker run -p 3333:3333 -e PROJECT_ROOT=/app mcp-terminal
+```
+
+### Cloud Platforms
+
+Works on:
+- **AWS EC2** / **GCP VM** / **DigitalOcean**
+- **Cloud Run** / **Fly.io** / **Render**
+- **Docker Compose** / **Kubernetes**
+
+All support HTTP + SSE transport.
+
+## 🔒 Security Notes (Important)
+
+**Current v0.1 has NO security:**
+- ❌ No authentication
+- ❌ No rate limiting
+- ❌ Full command execution access
+
+**For production (v0.2), add:**
+- API key authentication
+- IP allowlist
+- Command filtering/validation
+- Read-only mode option
+
 ## 🔜 Future Versions
 
-- v0.2: PWD sync, output streaming, command approval
+- v0.2: Authentication, PWD sync, output streaming, command approval
 - v0.3: Multi-repo support, Docker sandbox, permission system
 
 ## 🛠️ Troubleshooting
