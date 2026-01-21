@@ -1,24 +1,23 @@
 {
-  "name": "mcp-shared-terminal",
-  "version": "1.0.0",
+  "name": "mcp-pty-terminal",
+  "version": "2.0.0",
   "type": "module",
-  "description": "MCP server with tmux-native execution - single source of truth for environment and output",
+  "description": "MCP server with PTY-native execution - unified interactive terminal for AI and humans",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "start:http": "node server-http.js",
-    "verify": "node verify-setup.js",
     "test:http": "node test-http.js"
   },
   "dependencies": {
+    "@lydell/node-pty": "^1.2.0-beta.3",
     "@modelcontextprotocol/sdk": "^1.11.0",
-    "express": "^4.18.2",
-    "cors": "^2.8.5"
+    "cors": "^2.8.5",
+    "express": "^4.18.2"
   },
   "keywords": [
     "mcp",
     "terminal",
-    "tmux",
+    "pty",
     "cursor"
   ],
   "author": "",

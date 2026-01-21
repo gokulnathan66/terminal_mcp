@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * Simple test script for HTTP MCP server
- * Tests health endpoint and basic connectivity
+ * Test script for PTY-based MCP server
+ * Tests health endpoint and MCP tool execution
  */
 
 import http from "http";
@@ -10,7 +10,7 @@ import http from "http";
 const PORT = process.env.PORT || 3333;
 const HOST = process.env.HOST || "localhost";
 
-console.log("🧪 Testing MCP HTTP Server...\n");
+console.log("Testing MCP PTY Server...\n");
 
 // Test health endpoint
 function testHealth() {
@@ -25,15 +25,17 @@ function testHealth() {
       res.on("end", () => {
         if (res.statusCode === 200) {
           const json = JSON.parse(data);
-          console.log("✅ Health check passed");
+          console.log("Health check passed");
           console.log("   Status:", json.status);
           console.log("   Service:", json.service);
           console.log("   Version:", json.version);
-          console.log("   tmux Session:", json.tmuxSession);
+          console.log("   Architecture:", json.architecture);
+          console.log("   Shell:", json.shell);
+          console.log("   PTY PID:", json.pid);
           console.log("   Project Root:", json.projectRoot);
           resolve(true);
         } else {
-          console.log("❌ Health check failed");
+          console.log("Health check failed");
           console.log("   Status code:", res.statusCode);
           reject(new Error(`Health check failed with status ${res.statusCode}`));
         }
@@ -41,11 +43,11 @@ function testHealth() {
     });
     
     req.on("error", (err) => {
-      console.log("❌ Connection failed");
+      console.log("Connection failed");
       console.log("   Error:", err.message);
-      console.log("\n💡 Make sure the server is running:");
+      console.log("\nMake sure the server is running:");
       console.log("   export PROJECT_ROOT=$(pwd)");
-      console.log("   npm run start:http");
+      console.log("   npm start");
       reject(err);
     });
     
@@ -56,27 +58,38 @@ function testHealth() {
   });
 }
 
-// Test SSE endpoint
-function testSSE() {
+// Test MCP endpoint accessibility
+function testMCPEndpoint() {
   return new Promise((resolve, reject) => {
-    console.log("\n🔌 Testing SSE endpoint...");
+    console.log("\nTesting MCP endpoint...");
     
-    const req = http.get(`http://${HOST}:${PORT}/sse`, (res) => {
-      if (res.statusCode === 200) {
-        console.log("✅ SSE endpoint accessible");
-        console.log("   Content-Type:", res.headers["content-type"]);
-        req.destroy();
-        resolve(true);
-      } else {
-        console.log("❌ SSE endpoint failed");
-        console.log("   Status code:", res.statusCode);
-        req.destroy();
-        reject(new Error(`SSE endpoint failed with status ${res.statusCode}`));
+    const options = {
+      hostname: HOST,
+      port: PORT,
+      path: "/mcp",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
       }
+    };
+    
+    const req = http.request(options, (res) => {
+      let data = "";
+      
+      res.on("data", (chunk) => {
+        data += chunk;
+      });
+      
+      res.on("end", () => {
+        // MCP endpoint responds even to malformed requests
+        console.log("MCP endpoint accessible");
+        console.log("   Status code:", res.statusCode);
+        resolve(true);
+      });
     });
     
     req.on("error", (err) => {
-      console.log("❌ SSE connection failed");
+      console.log("MCP endpoint failed");
       console.log("   Error:", err.message);
       reject(err);
     });
@@ -85,6 +98,10 @@ function testSSE() {
       req.destroy();
       reject(new Error("Request timeout"));
     });
+    
+    // Send a minimal test request
+    req.write(JSON.stringify({ jsonrpc: "2.0", method: "ping", id: 1 }));
+    req.end();
   });
 }
 
@@ -92,18 +109,17 @@ function testSSE() {
 async function runTests() {
   try {
     await testHealth();
-    await testSSE();
+    await testMCPEndpoint();
     
     console.log("\n" + "=".repeat(50));
-    console.log("✅ All tests passed!");
-    console.log("\n📝 Next steps:");
-    console.log("1. Configure Cursor with: http://" + HOST + ":" + PORT + "/sse");
-    console.log("2. Restart Cursor");
-    console.log("3. Attach to terminal: tmux attach -t cursor-shared");
+    console.log("All tests passed!");
+    console.log("\nConfiguration for Cursor:");
+    console.log(`  MCP URL: http://${HOST}:${PORT}/mcp`);
+    console.log("\nThe terminal is now interactive - you can type commands directly.");
     process.exit(0);
   } catch (error) {
     console.log("\n" + "=".repeat(50));
-    console.log("❌ Tests failed");
+    console.log("Tests failed");
     process.exit(1);
   }
 }

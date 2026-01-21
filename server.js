@@ -1,122 +1,211 @@
 import express from "express";
 import cors from "cors";
-import fs from "fs";
+import pty from "@lydell/node-pty";
+import { existsSync } from "fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { execSync } from "child_process";
 
 /**
  * CONFIG
  */
 const PROJECT_ROOT = process.env.PROJECT_ROOT;
-const TMUX_SESSION = "cursor-shared";
 const PORT = process.env.PORT || 3333;
-const OUTPUT_FILE = "/tmp/mcp-tmux-output.log";
 const SENTINEL_PREFIX = "__MCP_DONE__";
+const COMMAND_TIMEOUT_MS = 300000; // 5 minutes
+
+// Use absolute path for shell to avoid posix_spawnp issues
+const SHELL = "/bin/zsh";
 
 if (!PROJECT_ROOT) {
   throw new Error("PROJECT_ROOT env var required");
 }
 
-/**
- * Ensure tmux session exists and pipe-pane is attached
- */
-function ensureTmux() {
-  try {
-    execSync(`tmux has-session -t ${TMUX_SESSION}`, { stdio: 'ignore' });
-  } catch {
-    execSync(`tmux new-session -d -s ${TMUX_SESSION} -c ${PROJECT_ROOT}`);
-  }
-  
-  // Clear previous output file
-  fs.writeFileSync(OUTPUT_FILE, "");
-  
-  // Attach pipe-pane for output capture (captures all pane output to file)
-  execSync(
-    `tmux pipe-pane -o -t ${TMUX_SESSION} "cat >> ${OUTPUT_FILE}"`,
-    { stdio: 'ignore' }
-  );
+// Verify PROJECT_ROOT exists
+if (!existsSync(PROJECT_ROOT)) {
+  throw new Error(`PROJECT_ROOT does not exist: ${PROJECT_ROOT}`);
 }
 
 /**
- * Get current output file size (used to read only new output)
+ * PTY SETUP
+ * 
+ * Spawns a real pseudo-terminal shell that:
+ * - Provides full interactivity (vim, less, aws sso, ssh)
+ * - Maintains environment state across commands
+ * - Streams raw output (not screen state like tmux)
  */
-function getOutputFileSize() {
-  try {
-    const stats = fs.statSync(OUTPUT_FILE);
-    return stats.size;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Execute command in tmux with sentinel marker
- */
-function runInTmux(command, sentinel) {
-  // Wrap command with sentinel that includes exit code
-  const wrapped = `${command}; echo "${sentinel}$?"`;
-  const safe = wrapped.replace(/"/g, '\\"');
-  
-  execSync(
-    `tmux send-keys -t ${TMUX_SESSION} "${safe}" Enter`,
-    { stdio: 'ignore' }
-  );
-}
-
-/**
- * Read output until sentinel is found (with timeout)
- */
-async function readUntilSentinel(sentinel, startOffset, timeoutMs = 300000) {
-  const startTime = Date.now();
-  let buffer = "";
-  let exitCode = null;
-  
-  while (exitCode === null) {
-    // Check timeout (default 5 minutes)
-    if (Date.now() - startTime > timeoutMs) {
-      return {
-        output: buffer.trim(),
-        exitCode: -1,
-        error: "Command timed out"
-      };
+let ptyProcess;
+try {
+  ptyProcess = pty.spawn(SHELL, [], {
+    name: "xterm-256color",
+    cols: 200,
+    rows: 50,
+    cwd: PROJECT_ROOT,
+    env: {
+      ...process.env,
+      // Disable pagers for automation safety
+      AWS_PAGER: "",
+      PAGER: "cat",
+      LESS: "-FRSX",
+      GIT_PAGER: "cat",
+      // Ensure proper terminal behavior
+      TERM: "xterm-256color",
+      // Force color support
+      FORCE_COLOR: "1",
+      CLICOLOR_FORCE: "1"
     }
-    
-    await new Promise(r => setTimeout(r, 100));
-    
-    try {
-      const fullData = fs.readFileSync(OUTPUT_FILE, "utf8");
-      // Only read new data from startOffset
-      buffer = fullData.slice(startOffset);
-      
-      // Look for sentinel with exit code
-      const sentinelRegex = new RegExp(`${sentinel}(\\d+)`);
-      const match = buffer.match(sentinelRegex);
-      
-      if (match) {
-        exitCode = Number(match[1]);
-        // Remove sentinel and everything after from output
-        buffer = buffer.split(match[0])[0];
+  });
+  console.log(`PTY spawned successfully (PID: ${ptyProcess.pid})`);
+} catch (err) {
+  console.error("Failed to spawn PTY:");
+  console.error("  Shell:", SHELL);
+  console.error("  CWD:", PROJECT_ROOT);
+  console.error("  Error:", err.message);
+  console.error("\nTry running: npm rebuild node-pty");
+  process.exit(1);
+}
+
+// Output buffer and command waiters
+let outputBuffer = "";
+let commandWaiters = [];
+
+// Handle PTY output
+ptyProcess.onData((data) => {
+  outputBuffer += data;
+  
+  // Forward to stdout for human interaction
+  process.stdout.write(data);
+  
+  // Notify any waiting command handlers
+  commandWaiters.forEach(waiter => waiter.onData(data));
+});
+
+// Handle PTY exit
+ptyProcess.onExit(({ exitCode, signal }) => {
+  console.log(`\nPTY process exited (code: ${exitCode}, signal: ${signal})`);
+  process.exit(exitCode || 0);
+});
+
+// Forward stdin to PTY for human interaction
+if (process.stdin.isTTY) {
+  process.stdin.setRawMode(true);
+}
+process.stdin.resume();
+process.stdin.on("data", (data) => {
+  ptyProcess.write(data.toString());
+});
+
+/**
+ * ANSI CLEANUP
+ * 
+ * Strips ANSI escape codes for clean machine output.
+ * Keeps the actual content, removes formatting.
+ */
+function stripAnsi(str) {
+  // Remove all ANSI escape sequences
+  return str
+    // Standard ANSI escape codes
+    .replace(/\x1B\[[0-9;]*[A-Za-z]/g, "")
+    // OSC sequences (title changes, hyperlinks, etc.)
+    .replace(/\x1B\][^\x07]*\x07/g, "")
+    // Other escape sequences
+    .replace(/\x1B[PX^_].*?\x1B\\/g, "")
+    .replace(/\x1B\[[\?]?[0-9;]*[hlsr]/g, "")
+    // Carriage returns (cursor movement)
+    .replace(/\r/g, "");
+}
+
+/**
+ * COMMAND EXECUTION
+ * 
+ * Executes a command in the PTY and waits for completion.
+ * Uses sentinel markers to detect command boundaries.
+ */
+function runCommand(command) {
+  return new Promise((resolve, reject) => {
+    const sentinel = `${SENTINEL_PREFIX}${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    let collected = "";
+    let resolved = false;
+
+    // Set up timeout
+    const timeoutId = setTimeout(() => {
+      if (!resolved) {
+        resolved = true;
+        cleanup();
+        resolve({
+          output: stripAnsi(collected).trim(),
+          exitCode: -1,
+          error: `Command timed out after ${COMMAND_TIMEOUT_MS / 1000} seconds`
+        });
       }
-    } catch (err) {
-      // File might not exist yet, continue waiting
-    }
-  }
-  
-  // Clean up the output:
-  // - Remove the echoed command (first line that contains the sentinel wrapper)
-  // - Remove any trailing newlines
-  let cleanOutput = buffer
-    .split('\n')
-    .filter(line => !line.includes(sentinel) && !line.includes('echo "' + SENTINEL_PREFIX))
-    .join('\n')
-    .trim();
-  
-  return { output: cleanOutput, exitCode };
+    }, COMMAND_TIMEOUT_MS);
+
+    const waiter = {
+      onData: (data) => {
+        collected += data;
+        
+        // Check for sentinel with exit code pattern: __MCP_DONE__timestamp_random__EXIT__exitcode
+        const sentinelPattern = new RegExp(`${sentinel}__EXIT__(\\d+)`);
+        const match = collected.match(sentinelPattern);
+        
+        if (match && !resolved) {
+          resolved = true;
+          clearTimeout(timeoutId);
+          cleanup();
+          
+          const exitCode = parseInt(match[1], 10);
+          
+          // Extract output before the FINAL sentinel (with exit code)
+          // The sentinel appears twice: once in the echoed command, once after output
+          const fullSentinel = `${sentinel}__EXIT__${exitCode}`;
+          const lastSentinelIdx = collected.lastIndexOf(fullSentinel);
+          let output = lastSentinelIdx > 0 ? collected.slice(0, lastSentinelIdx) : collected.split(sentinel)[0];
+          
+          // Remove the echoed command line (first occurrence)
+          const lines = output.split('\n');
+          const cleanLines = [];
+          let foundCommand = false;
+          
+          for (const line of lines) {
+            const strippedLine = stripAnsi(line);
+            // Skip lines that contain our wrapped command or sentinel
+            if (!foundCommand && (strippedLine.includes(command.slice(0, 50)) || strippedLine.includes('echo "'))) {
+              foundCommand = true;
+              continue;
+            }
+            cleanLines.push(line);
+          }
+          
+          output = cleanLines.join('\n');
+          
+          resolve({
+            output: stripAnsi(output).trim(),
+            exitCode
+          });
+        }
+      }
+    };
+
+    const cleanup = () => {
+      commandWaiters = commandWaiters.filter(w => w !== waiter);
+    };
+
+    commandWaiters.push(waiter);
+
+    // Send command with sentinel that includes exit code
+    // The sentinel format: sentinel__EXIT__$? 
+    ptyProcess.write(`${command}; echo "${sentinel}__EXIT__$?"\n`);
+  });
 }
 
-ensureTmux();
+/**
+ * INTERRUPT COMMAND
+ * 
+ * Sends Ctrl+C to interrupt running command
+ */
+function interruptCommand() {
+  ptyProcess.write("\x03"); // Ctrl+C
+}
 
 /**
  * HTTP App
@@ -127,14 +216,14 @@ app.use(express.json());
 
 // Health check endpoint
 app.get("/health", (req, res) => {
-  res.json({ 
-    status: "ok", 
-    service: "mcp-shared-terminal",
-    version: "1.0.0",
-    architecture: "tmux-native",
-    tmuxSession: TMUX_SESSION,
+  res.json({
+    status: "ok",
+    service: "mcp-pty-terminal",
+    version: "2.0.0",
+    architecture: "pty-native",
+    shell: SHELL,
     projectRoot: PROJECT_ROOT,
-    outputFile: OUTPUT_FILE
+    pid: ptyProcess.pid
   });
 });
 
@@ -143,8 +232,8 @@ app.get("/health", (req, res) => {
  */
 const mcpServer = new Server(
   {
-    name: "shared-terminal",
-    version: "1.0.0",
+    name: "pty-terminal",
+    version: "2.0.0",
   },
   {
     capabilities: {
@@ -159,20 +248,33 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
       {
         name: "execute",
         description: `
-DEFAULT EXECUTION ENVIRONMENT.
-Use this tool for ALL commands, builds, tests, installs, logs, and diagnostics.
-This is the ONLY terminal. Always assume PWD is the project root.
-Do NOT assume any other shell exists.
+UNIFIED INTERACTIVE TERMINAL.
+Runs commands in a persistent PTY shell with full environment.
+Same terminal as the human - supports vim, less, aws sso, ssh.
+All commands share state (env vars, cwd, auth tokens).
+Long output is fully captured without truncation.
         `.trim(),
         inputSchema: {
           type: "object",
           properties: {
             command: {
               type: "string",
-              description: "Shell command to execute in the shared terminal"
+              description: "Shell command to execute in the shared PTY terminal"
             }
           },
           required: ["command"]
+        }
+      },
+      {
+        name: "interrupt",
+        description: `
+Sends Ctrl+C to interrupt the currently running command.
+Use this if a command is hanging or taking too long.
+        `.trim(),
+        inputSchema: {
+          type: "object",
+          properties: {},
+          required: []
         }
       }
     ]
@@ -180,20 +282,12 @@ Do NOT assume any other shell exists.
 });
 
 mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
-  if (request.params.name === "execute") {
-    const command = request.params.arguments.command;
+  const { name, arguments: args } = request.params;
+
+  if (name === "execute") {
+    const command = args.command;
     
-    // Generate unique sentinel for this execution
-    const sentinel = `${SENTINEL_PREFIX}${Date.now()}_`;
-    
-    // Record current file position before execution
-    const startOffset = getOutputFileSize();
-    
-    // Execute command in tmux (single source of truth)
-    runInTmux(command, sentinel);
-    
-    // Wait for sentinel and read output
-    const result = await readUntilSentinel(sentinel, startOffset);
+    const result = await runCommand(command);
     
     // Format output for Cursor
     let outputText = `$ ${command}\n\n`;
@@ -217,12 +311,24 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       ]
     };
   }
-  throw new Error(`Unknown tool: ${request.params.name}`);
+
+  if (name === "interrupt") {
+    interruptCommand();
+    return {
+      content: [
+        {
+          type: "text",
+          text: "Sent Ctrl+C interrupt signal to terminal"
+        }
+      ]
+    };
+  }
+
+  throw new Error(`Unknown tool: ${name}`);
 });
 
 /**
  * Streamable HTTP Transport
- * Handles both GET (streaming) and POST (messages) on /mcp
  */
 const transport = new StreamableHTTPServerTransport({
   sessionIdGenerator: undefined, // Stateless mode
@@ -247,28 +353,37 @@ let server;
   });
 
   server = app.listen(PORT, () => {
-    console.log(`✅ MCP HTTP server v1.0.0 (tmux-native)`);
+    console.log(`\n✅ MCP PTY Server v2.0.0`);
     console.log(`📍 MCP endpoint: http://localhost:${PORT}/mcp`);
     console.log(`📍 Health check: http://localhost:${PORT}/health`);
     console.log(`🔧 Project root: ${PROJECT_ROOT}`);
-    console.log(`🖥️  tmux session: ${TMUX_SESSION}`);
-    console.log(`📄 Output capture: ${OUTPUT_FILE}`);
-    console.log(`\nAttach to terminal: tmux attach -t ${TMUX_SESSION}`);
+    console.log(`🐚 Shell: ${SHELL}`);
+    console.log(`📟 PTY PID: ${ptyProcess.pid}`);
+    console.log(`\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
+    console.log(`Interactive terminal ready. Type commands below.`);
+    console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`);
   });
 })();
 
-// Graceful shutdown handler
+/**
+ * Graceful shutdown handler
+ */
 async function shutdown(signal) {
   console.log(`\nReceived ${signal}, shutting down gracefully...`);
   
-  // Set a timeout to force exit if shutdown takes too long
   const forceExitTimer = setTimeout(() => {
     console.error("Forced shutdown after timeout");
     process.exit(1);
-  }, 10000); // 10 second timeout
+  }, 10000);
 
   try {
-    // Close HTTP server (stops accepting new connections)
+    // Kill PTY process
+    if (ptyProcess) {
+      ptyProcess.kill();
+      console.log("PTY process terminated");
+    }
+
+    // Close HTTP server
     if (server) {
       await new Promise((resolve) => {
         server.close(() => {
@@ -302,4 +417,3 @@ async function shutdown(signal) {
 // Handle shutdown signals
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
-
