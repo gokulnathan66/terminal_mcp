@@ -1,19 +1,15 @@
-# 🧩 MCP Shared Terminal (v0.2)
+# 🧩 MCP Shared Terminal (v1.0.0)
 
-A Model Context Protocol (MCP) server that provides Cursor with access to a shared tmux terminal session with **captured output**.
-
-**Available in two modes:**
-- **stdio mode** - Local-only, process-based (simple setup)
-- **HTTP mode** - Network-based, deployable, universal access
+A production-grade Model Context Protocol (MCP) server with **tmux-native execution**.
 
 ## ✨ Features
 
-- **Single shared terminal** using tmux
-- **Consistent PWD** - all commands run in the project root
-- **Shared visibility** - you and Cursor see the same terminal
-- **Default execution** - Cursor uses this by default for all commands
-- **HTTP mode** - Deploy anywhere, access from any machine
-- **✨ NEW in v0.2:** Output captured back to Cursor (stdout, stderr, exit codes)
+- **tmux-native execution** - Commands run directly in tmux (single source of truth)
+- **Real environment** - AWS SSO, exports, credentials all work correctly
+- **pipe-pane capture** - Output captured without duplicate execution
+- **Sentinel protocol** - Deterministic completion detection with exit codes
+- **Shared visibility** - You and Cursor see the exact same terminal
+- **HTTP transport** - Deploy anywhere, access from any machine
 
 ## 📋 Prerequisites
 
@@ -30,52 +26,26 @@ A Model Context Protocol (MCP) server that provides Cursor with access to a shar
 npm install
 ```
 
-2. Choose your mode and configure Cursor:
-
-### Option A: stdio Mode (Local Only)
-
-Open **Cursor → Settings → Features → Model Context Protocol** and add:
-
-```json
-{
-  "mcpServers": {
-    "shared-terminal": {
-      "command": "node",
-      "args": ["/Users/gokulnathanb/Projects/mine/terminal_mcp/server.js"],
-      "env": {
-        "PROJECT_ROOT": "/Users/gokulnathanb/Projects/mine/terminal_mcp"
-      }
-    }
-  }
-}
-```
-
-**Important:** Replace the paths above with your actual project path.
-
-### Option B: HTTP Mode (Universal Access)
-
-1. Start the HTTP server:
+2. Start the HTTP server:
 
 ```bash
-export PROJECT_ROOT=/Users/gokulnathanb/Projects/mine/terminal_mcp
-npm run start:http
+export PROJECT_ROOT=/path/to/your/project
+npm start
 ```
 
-2. Configure Cursor MCP settings:
+3. Configure Cursor MCP settings (**Cursor → Settings → Features → Model Context Protocol**):
 
 ```json
 {
   "mcpServers": {
     "shared-terminal": {
-      "url": "http://localhost:3333/sse"
+      "url": "http://localhost:3333/mcp"
     }
   }
 }
 ```
 
-**For deployment:** Replace `localhost:3333` with your server's URL.
-
-3. Restart Cursor
+4. Restart Cursor
 
 ## 🎯 Usage
 
@@ -100,9 +70,7 @@ Cursor will automatically use this terminal for all commands. Just ask it to:
 
 You'll see the commands execute in your tmux session in real-time.
 
-## 🏗️ Architecture
-
-### v0.2 Dual-Execution Model
+## 🏗️ Architecture (v1.0.0 - tmux-native)
 
 ```
 Cursor
@@ -110,82 +78,64 @@ Cursor
   ▼
 MCP HTTP Server
   │
-  ├─ spawn() → capture stdout/stderr → return to Cursor ✅
-  └─ tmux    → mirror command for human visibility
-```
-
-**One command → two paths:**
-1. **Captured execution** → Cursor receives stdout, stderr, exit codes
-2. **tmux mirror** → You see the same command in your terminal
-
-This keeps:
-- Cursor smart (can read output, parse errors, react to failures)
-- You in control (watch commands in real-time)
-- Output visible on both sides
-
-### stdio Mode (Local)
-```
-Cursor
+  ├─ tmux send-keys      (execution in real shell)
+  ├─ tmux pipe-pane      (output capture to file)
+  ├─ sentinel protocol   (completion + exit code detection)
   │
   ▼
-MCP Server (Node.js process)
-  │
-  ├─ spawn() → capture & return
-  └─ tmux    → mirror
+tmux (interactive shell)
   │
   ▼
-Project directory (PWD)
+Real environment (AWS SSO, exports, credentials)
 ```
 
-### HTTP Mode (Universal)
-```
-Cursor (anywhere)
-  │
-  ▼ HTTP/SSE
-MCP Server (HTTP service)
-  │
-  ├─ spawn() → capture & return
-  └─ tmux    → mirror
-  │
-  ▼
-Project directory (PWD)
-```
+**Single execution path:**
+1. Command sent to tmux via `send-keys`
+2. Output captured via `pipe-pane` → `/tmp/mcp-tmux-output.log`
+3. Sentinel marker `__MCP_DONE__$?` detects completion + exit code
+4. Output returned to Cursor
+
+**Why this works:**
+- AWS SSO credentials live in the shell → they work
+- Manual exports persist → they work
+- Token refresh happens naturally → it works
+- No environment duplication or guessing
 
 ## 📝 How It Works
 
-1. The MCP server creates a tmux session named `cursor-shared`
+1. MCP server creates tmux session `cursor-shared` with `pipe-pane` attached
 2. Cursor sends commands via the MCP `execute` tool
-3. **v0.2:** Commands are executed using `spawn()` to capture output
-4. Output (stdout, stderr, exit code) is returned to Cursor
-5. The same command is mirrored to tmux for human visibility
-6. You can attach to the same tmux session to watch or interact manually
+3. Command wrapped with sentinel: `command; echo "__MCP_DONE__$?"`
+4. Command sent to tmux via `send-keys` (executes in real shell)
+5. `pipe-pane` captures all output to `/tmp/mcp-tmux-output.log`
+6. Server polls file until sentinel detected, extracts exit code
+7. Clean output returned to Cursor
+8. You can attach to tmux to watch commands execute in real-time
 
-## ⚠️ Known Limitations (v0.2)
+## ⚠️ Known Limitations (v1.0.0)
 
 - No directory switching (always uses PROJECT_ROOT)
 - No safety filters or approval UI
 - Long-running commands buffer output (not streamed live)
-- Command runs twice (once for capture, once mirrored to tmux)
+- Sequential execution only (no parallel commands)
+- 5-minute timeout on commands
 
-These are acceptable for v0.2 and will be addressed in future versions.
+## 🎉 What's New in v1.0.0
 
-## 🎉 What's New in v0.2
+### ✅ tmux-native Execution
 
-### ✅ Cursor Now Receives Output
+Before (v0.2):
+- Dual execution (spawn + tmux mirror)
+- Environment mismatch (AWS SSO didn't work)
+- Commands ran twice
 
-Before (v0.1):
-- Cursor blindly executed commands
-- Could not read logs or test results
-- Could not react to failures
-
-Now (v0.2):
-- ✅ Cursor sees test failures
-- ✅ Cursor can parse stack traces
-- ✅ Cursor can retry intelligently
-- ✅ Cursor can explain errors correctly
-- ✅ Exit codes available for reasoning
-
-This is the **real MCP power unlock**.
+Now (v1.0.0):
+- ✅ Single execution in tmux
+- ✅ AWS SSO, manual exports, all credentials work
+- ✅ One command, one execution
+- ✅ pipe-pane captures output without re-running
+- ✅ Sentinel protocol for deterministic completion
+- ✅ Production-grade, industry-correct design
 
 ## 🚀 Deployment (HTTP Mode)
 
@@ -195,13 +145,14 @@ The HTTP mode can be deployed to any platform:
 
 ```dockerfile
 FROM node:20
+RUN apt-get update && apt-get install -y tmux
 WORKDIR /app
 COPY package*.json ./
 RUN npm install
 COPY . .
 ENV PROJECT_ROOT=/app
 ENV PORT=3333
-CMD ["node", "server-http.js"]
+CMD ["node", "server.js"]
 ```
 
 Build and run:
@@ -209,6 +160,8 @@ Build and run:
 docker build -t mcp-terminal .
 docker run -p 3333:3333 -e PROJECT_ROOT=/app mcp-terminal
 ```
+
+**Note:** Docker image must include tmux for the tmux-native architecture to work.
 
 ### Cloud Platforms
 
@@ -221,22 +174,23 @@ All support HTTP + SSE transport.
 
 ## 🔒 Security Notes (Important)
 
-**Current v0.2 has NO security:**
+**Current v1.0.0 has NO security:**
 - ❌ No authentication
 - ❌ No rate limiting
 - ❌ Full command execution access
 
 **For production, add:**
-- API key authentication
+- API key header authentication
 - IP allowlist
-- Command filtering/validation
-- Read-only mode option
+- Command denylist/filtering
+- Read-only mode toggle
 
 ## 🔜 Future Versions
 
-- v0.3: Live streaming output via SSE (progressive rendering)
-- v0.4: Authentication, PWD sync, command approval
-- v0.5: Multi-repo support, Docker sandbox, permission system
+- v1.1: Live streaming output via SSE (progressive rendering)
+- v1.2: Ctrl+C / cancel support via `tmux send-keys C-c`
+- v1.3: Authentication, PWD sync, command approval
+- v1.4: Multi-repo support (multiple tmux sessions)
 
 ## 🛠️ Troubleshooting
 

@@ -1,9 +1,10 @@
 import express from "express";
 import cors from "cors";
+import fs from "fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { execSync, spawn } from "child_process";
+import { execSync } from "child_process";
 
 /**
  * CONFIG
@@ -11,13 +12,15 @@ import { execSync, spawn } from "child_process";
 const PROJECT_ROOT = process.env.PROJECT_ROOT;
 const TMUX_SESSION = "cursor-shared";
 const PORT = process.env.PORT || 3333;
+const OUTPUT_FILE = "/tmp/mcp-tmux-output.log";
+const SENTINEL_PREFIX = "__MCP_DONE__";
 
 if (!PROJECT_ROOT) {
   throw new Error("PROJECT_ROOT env var required");
 }
 
 /**
- * Ensure tmux exists
+ * Ensure tmux session exists and pipe-pane is attached
  */
 function ensureTmux() {
   try {
@@ -25,67 +28,92 @@ function ensureTmux() {
   } catch {
     execSync(`tmux new-session -d -s ${TMUX_SESSION} -c ${PROJECT_ROOT}`);
   }
+  
+  // Clear previous output file
+  fs.writeFileSync(OUTPUT_FILE, "");
+  
+  // Attach pipe-pane for output capture (captures all pane output to file)
+  execSync(
+    `tmux pipe-pane -o -t ${TMUX_SESSION} "cat >> ${OUTPUT_FILE}"`,
+    { stdio: 'ignore' }
+  );
 }
 
 /**
- * Run command and capture output (v0.2 - Core execution)
+ * Get current output file size (used to read only new output)
  */
-function runCommand(command) {
-  return new Promise((resolve) => {
-    const child = spawn(command, {
-      cwd: PROJECT_ROOT,
-      shell: true,
-      env: process.env,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-
-    let stdout = "";
-    let stderr = "";
-
-    // Set encoding to get strings instead of buffers
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-
-    child.stdout.on("data", (data) => {
-      stdout += data;
-    });
-
-    child.stderr.on("data", (data) => {
-      stderr += data;
-    });
-
-    child.on("close", (code) => {
-      resolve({
-        stdout,
-        stderr,
-        exitCode: code
-      });
-    });
-
-    child.on("error", (err) => {
-      resolve({
-        stdout,
-        stderr: stderr + `\nError spawning process: ${err.message}`,
-        exitCode: 1
-      });
-    });
-  });
-}
-
-/**
- * Mirror command to tmux for human visibility (v0.2 - Secondary)
- */
-function mirrorToTmux(command) {
+function getOutputFileSize() {
   try {
-    const safe = command.replace(/"/g, '\\"');
-    execSync(
-      `tmux send-keys -t ${TMUX_SESSION} "cd ${PROJECT_ROOT} && ${safe}" Enter`,
-      { stdio: 'ignore' }
-    );
-  } catch (err) {
-    // Silently fail if tmux is not available - captured execution is primary
-    console.warn(`Warning: Could not mirror to tmux: ${err.message}`);
+    const stats = fs.statSync(OUTPUT_FILE);
+    return stats.size;
+  } catch {
+    return 0;
   }
+}
+
+/**
+ * Execute command in tmux with sentinel marker
+ */
+function runInTmux(command, sentinel) {
+  // Wrap command with sentinel that includes exit code
+  const wrapped = `${command}; echo "${sentinel}$?"`;
+  const safe = wrapped.replace(/"/g, '\\"');
+  
+  execSync(
+    `tmux send-keys -t ${TMUX_SESSION} "${safe}" Enter`,
+    { stdio: 'ignore' }
+  );
+}
+
+/**
+ * Read output until sentinel is found (with timeout)
+ */
+async function readUntilSentinel(sentinel, startOffset, timeoutMs = 300000) {
+  const startTime = Date.now();
+  let buffer = "";
+  let exitCode = null;
+  
+  while (exitCode === null) {
+    // Check timeout (default 5 minutes)
+    if (Date.now() - startTime > timeoutMs) {
+      return {
+        output: buffer.trim(),
+        exitCode: -1,
+        error: "Command timed out"
+      };
+    }
+    
+    await new Promise(r => setTimeout(r, 100));
+    
+    try {
+      const fullData = fs.readFileSync(OUTPUT_FILE, "utf8");
+      // Only read new data from startOffset
+      buffer = fullData.slice(startOffset);
+      
+      // Look for sentinel with exit code
+      const sentinelRegex = new RegExp(`${sentinel}(\\d+)`);
+      const match = buffer.match(sentinelRegex);
+      
+      if (match) {
+        exitCode = Number(match[1]);
+        // Remove sentinel and everything after from output
+        buffer = buffer.split(match[0])[0];
+      }
+    } catch (err) {
+      // File might not exist yet, continue waiting
+    }
+  }
+  
+  // Clean up the output:
+  // - Remove the echoed command (first line that contains the sentinel wrapper)
+  // - Remove any trailing newlines
+  let cleanOutput = buffer
+    .split('\n')
+    .filter(line => !line.includes(sentinel) && !line.includes('echo "' + SENTINEL_PREFIX))
+    .join('\n')
+    .trim();
+  
+  return { output: cleanOutput, exitCode };
 }
 
 ensureTmux();
@@ -102,9 +130,11 @@ app.get("/health", (req, res) => {
   res.json({ 
     status: "ok", 
     service: "mcp-shared-terminal",
-    version: "0.2.0",
+    version: "1.0.0",
+    architecture: "tmux-native",
     tmuxSession: TMUX_SESSION,
-    projectRoot: PROJECT_ROOT
+    projectRoot: PROJECT_ROOT,
+    outputFile: OUTPUT_FILE
   });
 });
 
@@ -114,7 +144,7 @@ app.get("/health", (req, res) => {
 const mcpServer = new Server(
   {
     name: "shared-terminal",
-    version: "0.2.0",
+    version: "1.0.0",
   },
   {
     capabilities: {
@@ -153,21 +183,27 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (request.params.name === "execute") {
     const command = request.params.arguments.command;
     
-    // 1️⃣ Run & capture output (primary)
-    const result = await runCommand(command);
-
-    // 2️⃣ Mirror to tmux for human visibility (secondary)
-    mirrorToTmux(command);
-
-    // 3️⃣ Return output to Cursor
+    // Generate unique sentinel for this execution
+    const sentinel = `${SENTINEL_PREFIX}${Date.now()}_`;
+    
+    // Record current file position before execution
+    const startOffset = getOutputFileSize();
+    
+    // Execute command in tmux (single source of truth)
+    runInTmux(command, sentinel);
+    
+    // Wait for sentinel and read output
+    const result = await readUntilSentinel(sentinel, startOffset);
+    
+    // Format output for Cursor
     let outputText = `$ ${command}\n\n`;
     
-    if (result.stdout) {
-      outputText += result.stdout;
+    if (result.output) {
+      outputText += result.output;
     }
     
-    if (result.stderr) {
-      outputText += `\n[stderr]\n${result.stderr}`;
+    if (result.error) {
+      outputText += `\n[error] ${result.error}`;
     }
     
     outputText += `\n\n(exit code: ${result.exitCode})`;
@@ -211,11 +247,12 @@ let server;
   });
 
   server = app.listen(PORT, () => {
-    console.log(`✅ MCP HTTP server running on port ${PORT}`);
+    console.log(`✅ MCP HTTP server v1.0.0 (tmux-native)`);
     console.log(`📍 MCP endpoint: http://localhost:${PORT}/mcp`);
     console.log(`📍 Health check: http://localhost:${PORT}/health`);
     console.log(`🔧 Project root: ${PROJECT_ROOT}`);
     console.log(`🖥️  tmux session: ${TMUX_SESSION}`);
+    console.log(`📄 Output capture: ${OUTPUT_FILE}`);
     console.log(`\nAttach to terminal: tmux attach -t ${TMUX_SESSION}`);
   });
 })();
