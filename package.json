@@ -1,8 +1,8 @@
 {
-  "name": "mcp-pty-terminal",
+  "name": "terminal-mcp",
   "version": "2.1.0",
   "type": "module",
-  "description": "MCP server with PTY-native execution - unified interactive terminal for AI and humans. Multi-project daemon with shared PTYs.",
+  "description": "Terminal MCP - MCP server with PTY-native execution for Cursor IDE. Unified interactive terminal for Cursor's AI assistant and humans. Multi-project daemon with shared PTYs.",
   "main": "src/index.js",
   "bin": {
     "mcp-terminal": "./cli/cli.js"
@@ -28,8 +28,22 @@
     "terminal",
     "pty",
     "cursor",
-    "daemon"
+    "daemon",
+    "model-context-protocol",
+    "ai",
+    "cli"
   ],
   "author": "",
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yourusername/terminal-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yourusername/terminal-mcp/issues"
+  },
+  "homepage": "https://github.com/yourusername/terminal-mcp#readme",
+  "engines": {
+    "node": ">=16.0.0"
+  }
 }

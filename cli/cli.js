@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 /**
- * MCP PTY Terminal CLI
+ * Terminal MCP CLI
  * 
  * Commands:
- *   start   - Start the MCP PTY daemon (foreground)
+ *   start   - Start the Terminal MCP daemon (foreground)
  *   list    - List all active terminals
  *   status  - Check daemon health status
  *   stop    - Stop the daemon (requires PID or finds running one)
@@ -91,7 +91,7 @@ async function startDaemon() {
     // Save PID
     writeFileSync(PID_FILE, child.pid.toString());
     
-    console.log(`MCP PTY daemon started in background`);
+    console.log(`Terminal MCP daemon started in background`);
     console.log(`  PID: ${child.pid}`);
     console.log(`  Port: ${port}`);
     console.log(`  Project root: ${projectRoot}`);
@@ -148,7 +148,7 @@ async function showStatus() {
     process.exit(1);
   }
 
-  console.log("MCP PTY Terminal Daemon");
+  console.log("Terminal MCP Daemon");
   console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
   console.log(`  Status: ${data.status}`);
   console.log(`  Version: ${data.version}`);
@@ -400,13 +400,13 @@ async function execCommand() {
 
 function showHelp() {
   console.log(`
-MCP PTY Terminal CLI
+Terminal MCP CLI
 
 Usage:
   mcp-terminal <command> [options]
 
 Commands:
-  start     Start the MCP PTY daemon
+  start     Start the Terminal MCP daemon
   attach    Connect to a terminal interactively (like tmux attach)
   exec      Execute a command in a project's terminal
   list      List all active terminals

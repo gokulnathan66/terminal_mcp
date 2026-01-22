@@ -1,7 +1,7 @@
 /**
  * Configuration Module
  * 
- * All configuration constants for the MCP PTY Terminal.
+ * All configuration constants for Terminal MCP.
  * No logic here - only constants.
  */
 
@@ -11,7 +11,7 @@ import { homedir } from "os";
 // Server configuration
 export const PORT = process.env.PORT || 3333;
 export const VERSION = "2.1.0";
-export const SERVICE_NAME = "mcp-pty-terminal";
+export const SERVICE_NAME = "terminal-mcp";
 
 // Shell configuration
 export const SHELL = process.env.SHELL || "/bin/zsh";

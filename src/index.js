@@ -1,5 +1,5 @@
 /**
- * MCP PTY Terminal Daemon - Main Entry Point
+ * Terminal MCP Daemon - Main Entry Point
  * 
  * This is the composition root where all dependencies are wired together.
  * This file knows about all modules but contains no business logic.
@@ -54,7 +54,7 @@ let transport;
     // Start listening
     server.listen(PORT, () => {
       console.log(`\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-      console.log(`  MCP PTY Terminal Daemon v${VERSION}`);
+      console.log(`  Terminal MCP Daemon v${VERSION}`);
       console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
       console.log(`  MCP endpoint:  http://localhost:${PORT}/mcp`);
       console.log(`  Health check:  http://localhost:${PORT}/health`);
