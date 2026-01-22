@@ -205,7 +205,8 @@ async function stopDaemon() {
 
 async function attachTerminal() {
   const port = getFlag("port", DEFAULT_PORT);
-  const projectRoot = getFlag("project-root", process.cwd());
+  const useDefault = hasFlag("default") || hasFlag("d");
+  const projectRoot = useDefault ? "default" : getFlag("project-root", process.cwd());
   
   // Check if daemon is running
   const status = await fetchJson(`http://localhost:${port}/health`);
@@ -214,10 +215,13 @@ async function attachTerminal() {
     process.exit(1);
   }
 
+  // Resolve display name
+  const displayRoot = useDefault ? status.defaultProjectRoot : projectRoot;
+  
   const wsUrl = `ws://localhost:${port}/attach?projectRoot=${encodeURIComponent(projectRoot)}`;
   
   console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-  console.log(`  Attaching to: ${projectRoot}`);
+  console.log(`  Attaching to: ${displayRoot}${useDefault ? " (default)" : ""}`);
   console.log(`  Detach: type 'exit' or press Ctrl+\\ (backslash)`);
   console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`);
   
@@ -415,6 +419,7 @@ Options for 'start':
   --background, --bg       Run in background
 
 Options for 'attach':
+  --default, -d            Attach to the daemon's default terminal
   --project-root <path>    Project root to attach to (default: current directory)
                            Creates a new terminal if one doesn't exist
   Detach keys: Ctrl+\\ (backslash), ~. (tilde dot after Enter), or type 'exit'
@@ -428,8 +433,9 @@ Options for all commands:
 
 Examples:
   mcp-terminal start --bg
-  mcp-terminal attach
-  mcp-terminal attach --project-root ~/other-project
+  mcp-terminal attach                                  # Attach to terminal for current directory
+  mcp-terminal attach --default                        # Attach to daemon's default terminal
+  mcp-terminal attach --project-root ~/other-project  # Attach to specific project
   mcp-terminal exec 'npm install'
   mcp-terminal exec 'git status' --project-root ~/other-project
   mcp-terminal list
