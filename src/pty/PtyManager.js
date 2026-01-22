@@ -6,6 +6,7 @@
  * - On-demand PTY creation per project
  * - Persistent PTYs that survive between commands
  * - Default PTY for human interaction
+ * - Terminal Event Journal for full output history
  */
 
 import pty from "@lydell/node-pty";
@@ -20,6 +21,7 @@ import {
   BUFFER_MAX_SIZE,
   BUFFER_TRIM_SIZE
 } from "../config/index.js";
+import { TerminalEventJournal } from "./TerminalEventJournal.js";
 
 export class PtyManager {
   constructor(options = {}) {
@@ -70,6 +72,8 @@ export class PtyManager {
       key: key,
       isDefault: isDefaultPty,
       buffer: "",
+      journal: new TerminalEventJournal({ maxSize: BUFFER_MAX_SIZE * 5 }), // 500KB journal
+      lastExecuteIndex: 0,  // Track last execute2 read position
       commandWaiters: [],    // For MCP exec commands
       attachListeners: [],   // For WebSocket attach (isolated)
       createdAt: new Date().toISOString()
@@ -77,9 +81,11 @@ export class PtyManager {
 
     // Handle PTY output
     ptyProcess.onData((data) => {
-      entry.buffer += data;
+      // Append to journal FIRST (source of truth)
+      entry.journal.append(data);
       
-      // Limit buffer size to prevent memory issues
+      // Legacy buffer (for backwards compatibility)
+      entry.buffer += data;
       if (entry.buffer.length > BUFFER_MAX_SIZE) {
         entry.buffer = entry.buffer.slice(-BUFFER_TRIM_SIZE);
       }
