@@ -2,6 +2,9 @@ import express from "express";
 import cors from "cors";
 import pty from "@lydell/node-pty";
 import { existsSync } from "fs";
+import { homedir } from "os";
+import { createServer } from "http";
+import { WebSocketServer } from "ws";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -9,90 +12,182 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 /**
  * CONFIG
  */
-const PROJECT_ROOT = process.env.PROJECT_ROOT;
+const DEFAULT_PROJECT_ROOT = process.env.PROJECT_ROOT || homedir();
 const PORT = process.env.PORT || 3333;
 const SENTINEL_PREFIX = "__MCP_DONE__";
 const COMMAND_TIMEOUT_MS = 300000; // 5 minutes
 
 // Use absolute path for shell to avoid posix_spawnp issues
-const SHELL = "/bin/zsh";
+const SHELL = process.env.SHELL || "/bin/zsh";
 
-if (!PROJECT_ROOT) {
-  throw new Error("PROJECT_ROOT env var required");
-}
-
-// Verify PROJECT_ROOT exists
-if (!existsSync(PROJECT_ROOT)) {
-  throw new Error(`PROJECT_ROOT does not exist: ${PROJECT_ROOT}`);
+// Verify default project root exists (use home if not)
+if (!existsSync(DEFAULT_PROJECT_ROOT)) {
+  console.warn(`PROJECT_ROOT does not exist: ${DEFAULT_PROJECT_ROOT}, using home directory`);
 }
 
 /**
- * PTY SETUP
+ * PTY MANAGER
  * 
- * Spawns a real pseudo-terminal shell that:
- * - Provides full interactivity (vim, less, aws sso, ssh)
- * - Maintains environment state across commands
- * - Streams raw output (not screen state like tmux)
+ * Manages multiple PTY instances, one per project root.
+ * Supports:
+ * - On-demand PTY creation per project
+ * - Persistent PTYs that survive between commands
+ * - Default PTY for human interaction
  */
-let ptyProcess;
-try {
-  ptyProcess = pty.spawn(SHELL, [], {
-    name: "xterm-256color",
-    cols: 200,
-    rows: 50,
-    cwd: PROJECT_ROOT,
-    env: {
-      ...process.env,
-      // Disable pagers for automation safety
-      AWS_PAGER: "",
-      PAGER: "cat",
-      LESS: "-FRSX",
-      GIT_PAGER: "cat",
-      // Ensure proper terminal behavior
-      TERM: "xterm-256color",
-      // Force color support
-      FORCE_COLOR: "1",
-      CLICOLOR_FORCE: "1"
+class PtyManager {
+  constructor() {
+    this.ptys = new Map();
+    this.defaultPty = null;
+  }
+
+  /**
+   * Get or create a PTY for a project root
+   */
+  getPty(projectRoot = "default") {
+    const key = projectRoot === "default" ? DEFAULT_PROJECT_ROOT : projectRoot;
+    
+    if (this.ptys.has(key)) {
+      const entry = this.ptys.get(key);
+      // Check if PTY is still alive
+      try {
+        process.kill(entry.pty.pid, 0); // Check if process exists
+        return entry;
+      } catch {
+        // PTY died, remove and recreate
+        this.ptys.delete(key);
+      }
     }
-  });
-  console.log(`PTY spawned successfully (PID: ${ptyProcess.pid})`);
-} catch (err) {
-  console.error("Failed to spawn PTY:");
-  console.error("  Shell:", SHELL);
-  console.error("  CWD:", PROJECT_ROOT);
-  console.error("  Error:", err.message);
-  console.error("\nTry running: npm rebuild node-pty");
-  process.exit(1);
+
+    // Verify directory exists
+    const cwd = existsSync(key) ? key : DEFAULT_PROJECT_ROOT;
+    
+    const ptyProcess = pty.spawn(SHELL, [], {
+      name: "xterm-256color",
+      cols: 200,
+      rows: 50,
+      cwd: cwd,
+      env: {
+        ...process.env,
+        // Disable pagers for automation safety
+        AWS_PAGER: "",
+        PAGER: "cat",
+        LESS: "-FRSX",
+        GIT_PAGER: "cat",
+        // Ensure proper terminal behavior
+        TERM: "xterm-256color",
+        // Force color support
+        FORCE_COLOR: "1",
+        CLICOLOR_FORCE: "1"
+      }
+    });
+
+    const isDefaultPty = projectRoot === "default" || key === DEFAULT_PROJECT_ROOT;
+    
+    const entry = {
+      pty: ptyProcess,
+      cwd: cwd,
+      key: key,
+      isDefault: isDefaultPty,
+      buffer: "",
+      commandWaiters: [],    // For MCP exec commands
+      attachListeners: [],   // For WebSocket attach (isolated)
+      createdAt: new Date().toISOString()
+    };
+
+    // Handle PTY output
+    ptyProcess.onData((data) => {
+      entry.buffer += data;
+      
+      // Limit buffer size to prevent memory issues
+      if (entry.buffer.length > 100000) {
+        entry.buffer = entry.buffer.slice(-50000);
+      }
+      
+      // Forward to stdout only for default PTY when running in foreground
+      if (isDefaultPty && process.stdout.isTTY) {
+        process.stdout.write(data);
+      }
+      
+      // Notify MCP command waiters
+      entry.commandWaiters.forEach(waiter => waiter.onData(data));
+      
+      // Notify WebSocket attach listeners (separate from command waiters)
+      entry.attachListeners.forEach(listener => listener(data));
+    });
+
+    // Handle PTY exit
+    ptyProcess.onExit(({ exitCode, signal }) => {
+      console.log(`\nPTY exited for ${key} (code: ${exitCode}, signal: ${signal})`);
+      this.ptys.delete(key);
+      
+      // If default PTY exits, exit the daemon
+      if (projectRoot === "default" || key === DEFAULT_PROJECT_ROOT) {
+        console.log("Default PTY exited, shutting down...");
+        process.exit(exitCode || 0);
+      }
+    });
+
+    this.ptys.set(key, entry);
+    console.log(`PTY spawned for ${key} (PID: ${ptyProcess.pid})`);
+    
+    // Track default PTY
+    if (projectRoot === "default" || key === DEFAULT_PROJECT_ROOT) {
+      this.defaultPty = entry;
+    }
+
+    return entry;
+  }
+
+  /**
+   * List all active PTYs
+   */
+  listPtys() {
+    return Array.from(this.ptys.entries()).map(([key, entry]) => ({
+      projectRoot: key,
+      pid: entry.pty.pid,
+      cwd: entry.cwd,
+      createdAt: entry.createdAt
+    }));
+  }
+
+  /**
+   * Kill a PTY by project root
+   */
+  killPty(projectRoot) {
+    const entry = this.ptys.get(projectRoot);
+    if (entry) {
+      entry.pty.kill();
+      this.ptys.delete(projectRoot);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Kill all PTYs
+   */
+  killAll() {
+    for (const [key, entry] of this.ptys) {
+      entry.pty.kill();
+    }
+    this.ptys.clear();
+  }
 }
 
-// Output buffer and command waiters
-let outputBuffer = "";
-let commandWaiters = [];
+const ptyManager = new PtyManager();
 
-// Handle PTY output
-ptyProcess.onData((data) => {
-  outputBuffer += data;
-  
-  // Forward to stdout for human interaction
-  process.stdout.write(data);
-  
-  // Notify any waiting command handlers
-  commandWaiters.forEach(waiter => waiter.onData(data));
-});
+// Initialize default PTY for human interaction
+const defaultPtyEntry = ptyManager.getPty("default");
 
-// Handle PTY exit
-ptyProcess.onExit(({ exitCode, signal }) => {
-  console.log(`\nPTY process exited (code: ${exitCode}, signal: ${signal})`);
-  process.exit(exitCode || 0);
-});
-
-// Forward stdin to PTY for human interaction
+// Forward stdin to default PTY for human interaction
 if (process.stdin.isTTY) {
   process.stdin.setRawMode(true);
 }
 process.stdin.resume();
 process.stdin.on("data", (data) => {
-  ptyProcess.write(data.toString());
+  if (defaultPtyEntry && defaultPtyEntry.pty) {
+    defaultPtyEntry.pty.write(data.toString());
+  }
 });
 
 /**
@@ -121,8 +216,9 @@ function stripAnsi(str) {
  * Executes a command in the PTY and waits for completion.
  * Uses sentinel markers to detect command boundaries.
  */
-function runCommand(command) {
+function runCommand(command, projectRoot = "default") {
   return new Promise((resolve, reject) => {
+    const entry = ptyManager.getPty(projectRoot);
     const sentinel = `${SENTINEL_PREFIX}${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     let collected = "";
     let resolved = false;
@@ -180,31 +276,33 @@ function runCommand(command) {
           
           resolve({
             output: stripAnsi(output).trim(),
-            exitCode
+            exitCode,
+            projectRoot: entry.cwd
           });
         }
       }
     };
 
     const cleanup = () => {
-      commandWaiters = commandWaiters.filter(w => w !== waiter);
+      entry.commandWaiters = entry.commandWaiters.filter(w => w !== waiter);
     };
 
-    commandWaiters.push(waiter);
+    entry.commandWaiters.push(waiter);
 
     // Send command with sentinel that includes exit code
     // The sentinel format: sentinel__EXIT__$? 
-    ptyProcess.write(`${command}; echo "${sentinel}__EXIT__$?"\n`);
+    entry.pty.write(`${command}; echo "${sentinel}__EXIT__$?"\n`);
   });
 }
 
 /**
  * INTERRUPT COMMAND
  * 
- * Sends Ctrl+C to interrupt running command
+ * Sends Ctrl+C to interrupt running command in a specific PTY
  */
-function interruptCommand() {
-  ptyProcess.write("\x03"); // Ctrl+C
+function interruptCommand(projectRoot = "default") {
+  const entry = ptyManager.getPty(projectRoot);
+  entry.pty.write("\x03"); // Ctrl+C
 }
 
 /**
@@ -219,12 +317,40 @@ app.get("/health", (req, res) => {
   res.json({
     status: "ok",
     service: "mcp-pty-terminal",
-    version: "2.0.0",
-    architecture: "pty-native",
+    version: "2.1.0",
+    architecture: "multi-pty-daemon",
     shell: SHELL,
-    projectRoot: PROJECT_ROOT,
-    pid: ptyProcess.pid
+    defaultProjectRoot: DEFAULT_PROJECT_ROOT,
+    activeTerminals: ptyManager.listPtys()
   });
+});
+
+// List terminals endpoint (for CLI)
+app.get("/terminals", (req, res) => {
+  res.json({
+    terminals: ptyManager.listPtys()
+  });
+});
+
+// Execute command endpoint (for CLI)
+app.post("/exec", async (req, res) => {
+  const { command, projectRoot } = req.body;
+  
+  if (!command) {
+    return res.status(400).json({ error: "command is required" });
+  }
+
+  try {
+    const result = await runCommand(command, projectRoot || "default");
+    res.json({
+      output: result.output,
+      exitCode: result.exitCode,
+      projectRoot: result.projectRoot,
+      error: result.error
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 /**
@@ -260,6 +386,10 @@ Long output is fully captured without truncation.
             command: {
               type: "string",
               description: "Shell command to execute in the shared PTY terminal"
+            },
+            projectRoot: {
+              type: "string",
+              description: "Project root path. If not provided, uses default project root. Use 'default' to explicitly use default."
             }
           },
           required: ["command"]
@@ -270,6 +400,23 @@ Long output is fully captured without truncation.
         description: `
 Sends Ctrl+C to interrupt the currently running command.
 Use this if a command is hanging or taking too long.
+        `.trim(),
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectRoot: {
+              type: "string",
+              description: "Project root path. If not provided, uses default project root."
+            }
+          },
+          required: []
+        }
+      },
+      {
+        name: "list_terminals",
+        description: `
+Lists all active PTY terminals managed by this MCP server.
+Returns project roots, PIDs, and creation timestamps.
         `.trim(),
         inputSchema: {
           type: "object",
@@ -286,11 +433,13 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   if (name === "execute") {
     const command = args.command;
+    const projectRoot = args.projectRoot || "default";
     
-    const result = await runCommand(command);
+    const result = await runCommand(command, projectRoot);
     
     // Format output for Cursor
-    let outputText = `$ ${command}\n\n`;
+    let outputText = `$ ${command}\n`;
+    outputText += `[cwd: ${result.projectRoot}]\n\n`;
     
     if (result.output) {
       outputText += result.output;
@@ -313,12 +462,41 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   if (name === "interrupt") {
-    interruptCommand();
+    const projectRoot = args.projectRoot || "default";
+    interruptCommand(projectRoot);
     return {
       content: [
         {
           type: "text",
-          text: "Sent Ctrl+C interrupt signal to terminal"
+          text: `Sent Ctrl+C interrupt signal to terminal (${projectRoot})`
+        }
+      ]
+    };
+  }
+
+  if (name === "list_terminals") {
+    const terminals = ptyManager.listPtys();
+    
+    if (terminals.length === 0) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: "No active terminals"
+          }
+        ]
+      };
+    }
+
+    const output = terminals.map(t => 
+      `- ${t.projectRoot}\n  PID: ${t.pid}\n  CWD: ${t.cwd}\n  Created: ${t.createdAt}`
+    ).join("\n\n");
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Active terminals:\n\n${output}`
         }
       ]
     };
@@ -336,6 +514,8 @@ const transport = new StreamableHTTPServerTransport({
 
 // Initialize transport and start server
 let server;
+let wss;
+
 (async () => {
   // Connect the server to the transport
   await mcpServer.connect(transport);
@@ -352,15 +532,81 @@ let server;
     }
   });
 
-  server = app.listen(PORT, () => {
-    console.log(`\n✅ MCP PTY Server v2.0.0`);
-    console.log(`📍 MCP endpoint: http://localhost:${PORT}/mcp`);
-    console.log(`📍 Health check: http://localhost:${PORT}/health`);
-    console.log(`🔧 Project root: ${PROJECT_ROOT}`);
-    console.log(`🐚 Shell: ${SHELL}`);
-    console.log(`📟 PTY PID: ${ptyProcess.pid}`);
+  // Create HTTP server for both Express and WebSocket
+  server = createServer(app);
+  
+  // WebSocket server for terminal attach
+  wss = new WebSocketServer({ server, path: "/attach" });
+  
+  wss.on("connection", (ws, req) => {
+    // Parse project root from query string
+    const url = new URL(req.url, `http://localhost:${PORT}`);
+    const projectRoot = url.searchParams.get("projectRoot") || "default";
+    
+    console.log(`\n[attach] Client connected for: ${projectRoot}`);
+    
+    // Get or create PTY for this project
+    const entry = ptyManager.getPty(projectRoot);
+    
+    // Send current buffer (recent output)
+    if (entry.buffer) {
+      ws.send(entry.buffer.slice(-10000)); // Last 10KB
+    }
+    
+    // Forward PTY output to WebSocket (use attachListeners, NOT commandWaiters)
+    const attachListener = (data) => {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(data);
+      }
+    };
+    entry.attachListeners.push(attachListener);
+    
+    // Forward WebSocket input to PTY
+    ws.on("message", (message) => {
+      const data = message.toString();
+      
+      // Handle resize messages
+      if (data.startsWith("\x1b[8;")) {
+        const match = data.match(/\x1b\[8;(\d+);(\d+)t/);
+        if (match) {
+          const rows = parseInt(match[1], 10);
+          const cols = parseInt(match[2], 10);
+          entry.pty.resize(cols, rows);
+          return;
+        }
+      }
+      
+      entry.pty.write(data);
+    });
+    
+    // Cleanup on disconnect
+    ws.on("close", () => {
+      console.log(`[attach] Client disconnected from: ${projectRoot}`);
+      entry.attachListeners = entry.attachListeners.filter(l => l !== attachListener);
+    });
+    
+    ws.on("error", (err) => {
+      console.error(`[attach] WebSocket error:`, err.message);
+    });
+  });
+
+  server.listen(PORT, () => {
     console.log(`\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-    console.log(`Interactive terminal ready. Type commands below.`);
+    console.log(`  MCP PTY Terminal Daemon v2.1.0`);
+    console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
+    console.log(`  MCP endpoint:  http://localhost:${PORT}/mcp`);
+    console.log(`  Health check:  http://localhost:${PORT}/health`);
+    console.log(`  Terminals API: http://localhost:${PORT}/terminals`);
+    console.log(`  Attach (WS):   ws://localhost:${PORT}/attach`);
+    console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
+    console.log(`  Default root: ${DEFAULT_PROJECT_ROOT}`);
+    console.log(`  Shell: ${SHELL}`);
+    console.log(`  Default PTY PID: ${defaultPtyEntry.pty.pid}`);
+    console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
+    console.log(`  Architecture: Multi-PTY Daemon`);
+    console.log(`  - On-demand PTY per project root`);
+    console.log(`  - Human + Cursor share terminals`);
+    console.log(`  - Attach via: mcp-terminal attach`);
     console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`);
   });
 })();
@@ -377,11 +623,9 @@ async function shutdown(signal) {
   }, 10000);
 
   try {
-    // Kill PTY process
-    if (ptyProcess) {
-      ptyProcess.kill();
-      console.log("PTY process terminated");
-    }
+    // Kill all PTY processes
+    ptyManager.killAll();
+    console.log("All PTY processes terminated");
 
     // Close HTTP server
     if (server) {
