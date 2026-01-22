@@ -75,9 +75,12 @@ async function startDaemon() {
     PROJECT_ROOT: projectRoot
   };
 
+  // Server entry point is now in src/index.js
+  const serverPath = join(__dirname, "..", "src", "index.js");
+
   if (background) {
     // Background mode
-    const child = spawn("node", [join(__dirname, "server.js")], {
+    const child = spawn("node", [serverPath], {
       detached: true,
       stdio: "ignore",
       env
@@ -95,7 +98,7 @@ async function startDaemon() {
     console.log(`\nTo stop: mcp-terminal stop`);
   } else {
     // Foreground mode - just exec the server
-    const child = spawn("node", [join(__dirname, "server.js")], {
+    const child = spawn("node", [serverPath], {
       stdio: "inherit",
       env
     });

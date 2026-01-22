@@ -3,17 +3,17 @@
   "version": "2.1.0",
   "type": "module",
   "description": "MCP server with PTY-native execution - unified interactive terminal for AI and humans. Multi-project daemon with shared PTYs.",
-  "main": "server.js",
+  "main": "src/index.js",
   "bin": {
-    "mcp-terminal": "./cli.js"
+    "mcp-terminal": "./cli/cli.js"
   },
   "scripts": {
-    "start": "node server.js",
-    "daemon": "node cli.js start",
-    "daemon:bg": "node cli.js start --bg",
-    "status": "node cli.js status",
-    "list": "node cli.js list",
-    "stop": "node cli.js stop",
+    "start": "node src/index.js",
+    "daemon": "node cli/cli.js start",
+    "daemon:bg": "node cli/cli.js start --bg",
+    "status": "node cli/cli.js status",
+    "list": "node cli/cli.js list",
+    "stop": "node cli/cli.js stop",
     "test:http": "node test-http.js"
   },
   "dependencies": {
