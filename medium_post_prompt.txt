@@ -1,0 +1,142 @@
+# Medium Post Prompt: Terminal MCP - Building a Production-Grade Terminal Server for AI Assistants
+
+Write a comprehensive Medium post about the Terminal MCP project. Here's the context and requirements:
+
+## Project Context
+
+Terminal MCP is a production-grade Model Context Protocol (MCP) server that provides PTY-native terminal execution specifically designed for Cursor IDE. It enables seamless collaboration between AI assistants and humans by providing a unified interactive terminal where both can execute commands in the same shared environment.
+
+**Key Technical Details:**
+- Built with Node.js, Express, and node-pty
+- Implements MCP (Model Context Protocol) over HTTP with SSE
+- Supports WebSocket for real-time terminal attachment
+- Multi-project support with on-demand PTY creation per project root
+- Terminal Event Journal for capturing and storing terminal output history
+- Daemon mode for background operation
+- Version 2.1.0
+
+**Core Features:**
+1. PTY-native execution - Commands run directly in PTY terminals (single source of truth)
+2. Multi-project support - On-demand PTY per project root with shared state
+3. Real environment - AWS SSO, exports, credentials all work correctly
+4. Shared visibility - You and AI assistants see the exact same terminal
+5. HTTP transport - Deploy anywhere, access from any machine
+6. WebSocket support - Real-time terminal attachment and monitoring
+7. Context-aware execution - Enhanced tools that provide terminal context before execution
+8. Daemon mode - Run as a background service with CLI management
+
+**Architecture:**
+- MCP HTTP Server (Express) handles requests from Cursor/AI Assistant
+- PTY Manager manages multiple PTY instances (one per project root)
+- Terminal Event Journal captures and stores terminal output history
+- MCP Tools: execute, execute2 (context-aware), interrupt, list_terminals, read_terminal
+- HTTP endpoints: /health, /mcp, /terminals, WebSocket /attach
+
+## Target Audience
+
+- Developers using Cursor IDE or other AI coding assistants
+- Developers interested in MCP (Model Context Protocol)
+- Backend engineers building terminal/CLI tools
+- DevOps engineers looking for terminal automation solutions
+- Open source contributors interested in AI-human collaboration tools
+
+## Post Structure
+
+### 1. Hook/Introduction (2-3 paragraphs)
+- Start with a relatable problem: AI assistants running commands in isolated environments, losing context, not seeing the same terminal as humans
+- Introduce Terminal MCP as the solution
+- Tease the key benefits: shared terminal state, real environment, multi-project support
+
+### 2. The Problem (2-3 paragraphs)
+- Explain the limitations of traditional terminal execution for AI assistants
+- Why isolated command execution fails (lost context, no shared state, credentials don't work)
+- Real-world scenarios where this breaks (AWS SSO, interactive tools like vim, environment variables)
+
+### 3. What is Terminal MCP? (3-4 paragraphs)
+- Explain MCP (Model Context Protocol) briefly
+- Describe Terminal MCP's approach: PTY-native execution
+- Key differentiator: shared terminal state between AI and humans
+- Architecture overview (high-level, not too technical yet)
+
+### 4. Key Features Deep Dive (4-5 paragraphs)
+- PTY-native execution and why it matters
+- Multi-project support with shared state
+- Terminal Event Journal for context awareness
+- Context-aware execution (execute2 tool)
+- Real environment support (AWS SSO, credentials, etc.)
+
+### 5. How It Works (3-4 paragraphs)
+- Step-by-step flow: AI sends command → PTY Manager → PTY execution → Event Journal → Response
+- Explain the multi-project PTY management
+- Show how humans can attach via WebSocket
+- Mention the daemon architecture
+
+### 6. Use Cases & Examples (3-4 paragraphs)
+- Real-world scenarios where Terminal MCP shines
+- Example: Working with AWS SSO authentication
+- Example: Running tests in different project directories
+- Example: Interactive debugging with shared terminal state
+- Example: Monitoring AI assistant commands in real-time
+
+### 7. Technical Highlights (2-3 paragraphs)
+- HTTP + SSE transport (deployable anywhere)
+- WebSocket support for real-time monitoring
+- Graceful shutdown and cleanup
+- Security considerations (mention it's a concern for production)
+
+### 8. Getting Started (2-3 paragraphs)
+- Quick installation steps
+- Basic configuration for Cursor IDE
+- Simple example of usage
+- Link to repository
+
+### 9. The Future & Open Source (1-2 paragraphs)
+- Vision for the project
+- Call for contributions
+- Community involvement
+
+### 10. Conclusion (1-2 paragraphs)
+- Recap the key benefits
+- Encourage readers to try it
+- Final thoughts on AI-human collaboration
+
+## Writing Style Guidelines
+
+- **Tone**: Technical but accessible, enthusiastic but not overly promotional
+- **Voice**: First-person or neutral third-person (avoid "we" if not appropriate)
+- **Length**: 1500-2000 words (comprehensive but not overwhelming)
+- **Code Examples**: Include 2-3 short, practical code snippets
+- **Formatting**: Use headers, bullet points, and code blocks appropriately
+- **Engagement**: Include rhetorical questions, real-world analogies where helpful
+- **Technical Depth**: Balance between high-level concepts and technical details - don't go too deep into implementation but show enough to be valuable
+
+## Key Points to Emphasize
+
+1. **The Innovation**: Shared terminal state between AI and humans is revolutionary
+2. **Real-World Value**: Solves actual problems developers face daily
+3. **Production-Ready**: Not just a prototype - daemon mode, graceful shutdown, proper architecture
+4. **Open Source**: Community-driven, contributions welcome
+5. **Practical**: Easy to set up and use, works with existing workflows
+
+## What to Include
+
+- At least 2-3 code examples (configuration, usage examples)
+- Architecture diagram description (text-based is fine)
+- Comparison with traditional approaches (brief)
+- Security considerations (important for production use)
+- Links to GitHub repository, documentation
+
+## What to Avoid
+
+- Overly technical implementation details (keep it accessible)
+- Marketing fluff (be genuine and technical)
+- Negative comparisons with other tools (focus on Terminal MCP's strengths)
+- Too many code snippets (balance with narrative)
+
+## Additional Context
+
+The project is MIT licensed, actively maintained, and welcomes contributions. It's designed specifically for Cursor IDE but could work with other MCP-compatible tools. The codebase is clean, well-structured, and production-ready.
+
+---
+
+**Now write the Medium post following these guidelines. Make it engaging, informative, and valuable for developers who want to understand Terminal MCP and how it can improve their AI-assisted development workflow.**
